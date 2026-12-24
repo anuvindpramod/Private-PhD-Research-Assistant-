@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from collections.abc import Iterable
 from typing import Any
 
@@ -45,9 +45,7 @@ class Opportunity:
         return cls(**values, evidence_refs=refs)
 
     def to_dict(self) -> dict[str, Any]:
-        payload = {field_name: getattr(self, field_name) for field_name in OPPORTUNITY_FIELDS}
-        payload["evidence_refs"] = self.evidence_refs
-        return payload
+        return asdict(self)
 
 
 def normalize_value(value: Any) -> str:

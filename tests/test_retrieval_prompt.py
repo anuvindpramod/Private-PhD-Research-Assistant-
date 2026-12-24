@@ -13,7 +13,7 @@ class RetrievalPromptTests(unittest.TestCase):
             crawl_date="2026-09-04",
         )
         self.assertIn("Crawl date / freshness date: 2026-09-04", prompt)
-        self.assertIn("deadline before the crawl date as expired", prompt)
+        self.assertIn("Source snapshots do not confirm current availability", prompt)
 
 
 if __name__ == "__main__":

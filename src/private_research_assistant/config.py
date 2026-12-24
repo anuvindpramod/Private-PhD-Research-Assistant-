@@ -64,7 +64,7 @@ def normalized_model_name(name: str) -> str:
     return name
 
 
-def create_llm(*, json_mode: bool = False, base_dir: str | Path | None = None):
+def create_llm(*, json_mode: bool = False, base_dir: str | Path | None = None, keep_alive=0):
     from llama_index.llms.ollama import Ollama
 
     config = runtime_config_from_env(base_dir)
@@ -74,10 +74,18 @@ def create_llm(*, json_mode: bool = False, base_dir: str | Path | None = None):
         request_timeout=config.request_timeout_seconds,
         context_window=config.context_window,
         json_mode=json_mode,
+        temperature=0.0,
+        thinking=False,
+        keep_alive=keep_alive,
     )
+
+
+def unload_llm(llm):
+    """Release the generation model before loading the embedding model."""
+    llm.client.generate(model=llm.model, keep_alive=0)
 
 
 def create_embed_model(config: RuntimeConfig):
     from llama_index.embeddings.ollama import OllamaEmbedding
 
-    return OllamaEmbedding(model_name=config.embed_model, base_url=config.ollama_base_url)
+    return OllamaEmbedding(model_name=config.embed_model, base_url=config.ollama_base_url, keep_alive=0)

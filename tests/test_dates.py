@@ -26,6 +26,14 @@ class DeadlineTests(unittest.TestCase):
             with self.subTest(month=month):
                 self.assertEqual(parse_deadline_text(f"30 {month} 2026"), date(2026, 9, 30))
 
+    def test_snapshot_year_is_separate_from_current_date(self):
+        snapshot = date(2026, 12, 4)
+        self.assertTrue(is_active_deadline("15 December", date(2026, 12, 15), snapshot_date=snapshot))
+        self.assertFalse(is_active_deadline("15 December", date(2027, 1, 1), snapshot_date=snapshot))
+        self.assertTrue(is_active_deadline("15 December 2027", date(2027, 1, 1), snapshot_date=snapshot))
+        self.assertTrue(is_active_deadline("Open until filled", date(2027, 1, 1), snapshot_date=snapshot))
+        self.assertFalse(is_active_deadline("Applications closed", date(2027, 1, 1), snapshot_date=snapshot))
+
 
 if __name__ == "__main__":
     unittest.main()

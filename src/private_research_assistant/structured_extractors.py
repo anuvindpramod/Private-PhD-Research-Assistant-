@@ -24,8 +24,37 @@ AI_TERMS = (
     "trustworthy ai",
     "explainable ai",
     "xai",
-    "health ai"
+    "health ai",
+    "representation learning",
+    "self-supervised",
+    "contrastive learning",
+    "multimodal",
+    "foundation model",
+    "uncertainty quantification",
+    "domain adaptation",
+    "information acquisition",
 )
+
+
+def is_phd_advert(title: str, text: str) -> bool:
+    """Accept an explicit doctoral title or project label, not merely a required PhD degree."""
+    mixed_role = re.search(
+        r"\b(?:phd|ph\.d\.?|doctoral)(?:\s+(?:student|candidate|researcher|position))?"
+        r"\s*(?:/|or|and)\s*postdoc|"
+        r"\bpostdoc\w*(?:\s+(?:researcher|position))?\s*(?:/|or|and)\s*(?:phd|ph\.d\.?|doctoral)\b",
+        title, re.I,
+    )
+    if mixed_role:
+        return True
+    if re.search(r"\b(?:postdoc\w*|professor|lecturer)\b", title, re.I):
+        return False
+    if re.search(r"\b(?:phd|ph\.d\.?|doctoral|doctorate)\b", title, re.I):
+        return True
+    return bool(re.search(
+        r"Qualification Type:\s*\|\s*PhD\b|"
+        r"\b(?:phd|ph\.d\.?)\s+(?:research\s+)?(?:project|studentship|position|fellowship)\b|"
+        r"\bdoctoral\s+(?:project|studentship|position|fellowship)\b", text, re.I))
+
 
 def extract_known_source_opportunities(
     doc_id: str,
@@ -39,7 +68,9 @@ def extract_known_source_opportunities(
     first_chunk = chunks[0]
     page_text = "\n".join(str(chunk.get("text", "")) for chunk in chunks)
 
-    if "The job you're looking for is no longer being advertised" in page_text:
+    if "the job you're looking for is no longer being advertised" in page_text.lower():
+        if warnings is not None:
+            warnings.append({"doc_id": doc_id, "kind": "closed"})
         return []
     if "| Qualification Type: | PhD |" not in page_text:
         return []
@@ -51,9 +82,9 @@ def extract_known_source_opportunities(
     deadline = _table_value(page_text, "Closes") or _table_value(page_text, "Expires")
     url = str(first_chunk.get("url") or UNKNOWN)
 
-    if not title or "PhD" not in title:
+    if not title or not is_phd_advert(title, page_text):
         return []
-    if not _is_ai_related(" ".join(chunk.get("text", "") for chunk in chunks)):
+    if not _is_ai_related(page_text):
         return []
     if not is_active_deadline(deadline, crawl_date):
         if warnings is not None:
@@ -118,24 +149,10 @@ def _first_match(text: str, pattern: str) -> str | None:
 
 def _find_sentence(chunks: list[dict[str, Any]], needles: tuple[str, ...]) -> str:
     for chunk in chunks:
-        text = str(chunk.get("text", ""))
-        normalized_text = _clean(text)
-        lower_text = normalized_text.lower()
-        for needle in needles:
-            index = lower_text.find(needle.lower())
-            if index == -1:
-                continue
-            boundary = lower_text.rfind(". ", 0, index)
-            start = boundary + 2 if boundary >= 0 else 0
-            end = lower_text.find(". ", index)
-            if end == -1:
-                end = min(len(normalized_text), index + 320)
-            if end - start > 400:
-                start = index
-                end = min(end, index + 319)
-            sentence = normalized_text[start : end + 1].strip()
-            if sentence:
-                return sentence
+        sentences = re.split(r"(?<=[.!?])\s+|\n+", str(chunk.get("text", "")))
+        for sentence in sentences:
+            if any(needle.casefold() in sentence.casefold() for needle in needles):
+                return _clean(sentence)
     return UNKNOWN
 
 

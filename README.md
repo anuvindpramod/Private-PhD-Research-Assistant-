@@ -1,6 +1,9 @@
 # Private Research Assistant
 
-A CLI research assistant for discovering AI/ML PhD advertisements from curated Europe/UK sources, extracting fields with source references, and answering questions over a local vector index.
+A local browser application for discovering biomedical-AI PhDs, reviewing evidence,
+shortlisting positions and tracking applications. The original CLI remains available
+for debugging and historical saved runs. This is a manually triggered RAG workflow,
+not an autonomous agent or an admissions eligibility service.
 
 Hosted Firecrawl collects public pages. Ollama runs Qwen3 and qwen3-embedding:0.6b embeddings locally; LlamaIndex handles chunking and retrieval, and ChromaDB stores the vector index. Python validators check extracted excerpts, deadlines, and answer citation IDs.
 
@@ -8,19 +11,116 @@ Hosted Firecrawl collects public pages. Ollama runs Qwen3 and qwen3-embedding:0.
 
 ```mermaid
 flowchart LR
-    A[Six curated job sources] --> B[Firecrawl collection]
-    B --> C[Raw markdown]
-    C --> D[LlamaIndex chunking]
-    D --> E[Qwen3-embedding:0.6b]
-    E --> F[(ChromaDB)]
-    F --> G[Evidence retrieval]
-    G --> H[Qwen3 cited answers]
-    D --> I[Structured extraction from saved document chunks]
-    I --> J[Evidence and deadline validation]
-    J --> K[JSON, CSV, and Markdown]
+    A[Manual refresh] --> B[Firecrawl search and bounded scrapes]
+    B --> C[Advert text and LlamaIndex chunks]
+    C --> D[Parser or Qwen3 extraction]
+    D --> E[Evidence checks and profile matching]
+    E --> F[Qwen3 embeddings for new text]
+    F --> G[(ChromaDB evidence)]
+    E --> H[(SQLite facts and user decisions)]
+    H --> I[Inbox and shortlist]
+    I --> J[Selected-position retrieval]
+    G --> J
+    J --> K[Qwen3 answer and citation checks]
 ```
 
 Raw crawl data and the vector database stay on the local machine and are excluded from Git. Firecrawl is the only hosted component in the current workflow.
+
+## Local Application
+
+After setup, launch the app bound only to your machine:
+
+```bash
+uv run streamlit run app.py --server.address 127.0.0.1 --browser.gatherUsageStats false
+```
+
+1. Select one source (the default), or explicitly choose up to three, and refresh
+   manually. Each selected source makes one search (at most five results) and at
+   most three additional advert scrapes. The total limits appear before refresh.
+   Preview the queries before refreshing. By default, short research themes from
+   the private profile rotate one place per manual refresh, with one query per
+   source. A custom query overrides this rotation. Clearing the profile's query
+   list restores source defaults. More sources
+   take longer and consume more Firecrawl credits; there are no automatic retries
+   or purchases.
+2. Review the Inbox or Needs checking view. Needs checking lists specific missing
+   information or ambiguous wording; general application reminders remain visible
+   in every position's details. Keep useful positions or dismiss them.
+3. In Shortlist, save application status, date applied and notes.
+4. Select one or several rows to ask about their evidence. Each question is
+   independent; chat history is displayed but not used to interpret follow-ups.
+
+`workflow.refresh()` calls collection, chunking, extraction, matching and storage
+directly. The app extracts before embedding accepted adverts to avoid storing
+irrelevant pages. It prefers the jobs.ac.uk parser and uses local-model extraction
+for other individual-advert formats. Listing pages supply links, not combined rows.
+Candidate links are prioritized by private topic matches before spending the scrape
+budget. Within the same topic-match category, explicit method-development wording
+and then untracked links take priority. Clearly
+labelled postdoc-only/faculty roles are skipped; explicit PhD/postdoc alternatives
+remain candidates. Pages already returned by search are
+reused instead of scraped again. The coverage report shows links left unvisited by
+the budget and source links for extraction failures; a failed extraction is not
+proof that an advert is unsuitable. Known Academic Positions navigation, taxonomy and neighbouring-job sections
+are removed from advert evidence; other sources may still contain boilerplate.
+Pages left empty after cleaning are skipped before loading the model.
+
+SQLite stores scraped facts separately from user decisions. Updates preserve the
+shortlist, application status and notes. URL normalization removes tracking parameters
+and preserves vacancy identifiers, including FindAPhD's bare `?p123` form;
+different URLs are not merged by title. Confirm an alternate URL in the details panel
+only after checking it represents the same vacancy.
+
+Matching uses visible topic phrases and conservative explicit-exclusion rules.
+Topic matching uses whole phrases and simple plurals, not arbitrary substrings.
+Method phrases and biomedical context are separate groups:
+
+| Signals found | Research label |
+| --- | --- |
+| A core method and biomedical context | Core method + biomedical context |
+| Related ML and biomedical context | Related ML + biomedical context |
+| Methods without biomedical context | Method match; medical link unclear |
+| Biomedical context without methods | Biomedical context; ML unclear |
+
+Methods-only and context-only candidates are retained for review, not excluded by
+this ranking. Words such as calibration or robustness need an additional ML phrase
+to count as a core-method signal. Method-development wording is a tie-breaker, not
+proof of novelty. Assessments are recomputed locally when the page reruns.
+Research fit is an inference from keyword matches, not an admission prediction.
+Formal admission requirements, international funding eligibility and sufficient
+local living costs require checking; the app does not automatically browse all
+university admission pages or infer GPA conversions. Unknowns stay visible.
+Recognized negated or contradictory restriction wording stays available for manual
+review. These are limited text rules, not complete language understanding. An empty
+Needs checking view does not establish admission or funding eligibility.
+
+For yearless deadlines, the tracker retains the date used to infer the year and
+shows the interpreted date beside the original source text. The reference survives
+unchanged refreshes and unrelated text edits; a changed deadline uses its new crawl
+date. Older records fall back to their first-seen date. This is a stated assumption,
+not confirmation of the university's intended year.
+
+### Private Data and Storage
+
+- `data/profile.json`: private profile, editable method/context phrases and research
+  queries; ignored by Git. Edit these in the app's Private research profile panel.
+  Full background text is retained for your reference, not automatically adjudicated.
+- `data/tracker/`: SQLite records and a separate incremental Chroma collection;
+  ignored by Git. Existing CLI databases are not modified or imported automatically.
+- Unchanged adverts are not re-embedded. Changed adverts reuse embeddings for identical
+  passages, replace their current evidence and delete superseded vectors.
+- Dismissal hides a position immediately. Cleanup deletes its text, vectors and
+  tracking record while retaining URL identities to suppress rediscovery. Chroma may
+  retain allocated disk space; deletion does not guarantee immediate file shrinking.
+- Shortlisted evidence is kept after expiry. Missing from a search is not proof of closure.
+  A title-and-link-only archive and legacy database cleanup remain future work.
+- Only the research query is sent to Firecrawl, alongside source/request settings.
+  Background, grades, citizenship, notes and application status stay local.
+  Both language models run through local Ollama.
+
+The app reports partial refresh failures; adverts saved before a failure remain saved,
+and existing decisions remain intact. No refresh is scheduled. This single-user local
+app must not be exposed publicly without authentication and a separate security review.
 
 ## Capabilities
 
@@ -30,7 +130,8 @@ Raw crawl data and the vector database stay on the local machine and are exclude
 - Generate answers using retrieved context and check returned citation IDs.
 - Check that extracted values match normalized excerpts in cited chunks.
 
-Unsupported values become `unknown`. Unsupported page formats are skipped by default.
+Unsupported values become `unknown`. The browser app tries model extraction for
+unsupported individual-advert formats; the legacy CLI requires `--llm-fallback`.
 
 ## Setup
 
@@ -65,13 +166,22 @@ ollama pull qwen3:1.7b
 ollama pull qwen3-embedding:0.6b
 ```
 
+Reuse already-installed models. During refresh, Qwen stays loaded across extraction
+batches for one advert, then is explicitly unloaded before embedding starts.
+Extraction reads up to four new passages per call and repeats the first passage
+for context in later batches; it still reads every passage. Embedding and standalone
+chat calls unload their models after each request to reduce memory pressure.
+The refresh report records collection, extraction, indexing and total elapsed time.
+Generation uses temperature zero and disables thinking, but output is still not
+guaranteed deterministic or correct.
+
 Then check readiness:
 
 ```bash
 uv run pra setup-check
 ```
 
-## Workflow
+## Historical CLI Workflow
 
 ```bash
 uv run pra crawl
@@ -124,7 +234,51 @@ lets you read the saved results. These checks are not a RAG accuracy benchmark.
 5. Extraction retains only values matching normalized text in cited chunks (URLs may match source metadata or links). Other values become `unknown`; rows without a supported title are excluded.
 6. The test suite compares saved fixture answers with expected values and references, and tests extraction on synthetic adverts.
 
-## Evaluation Results
+## Verification
+
+Current tracker verification (automated checks rerun 2026-12-06; live checks 2026-12-05):
+
+- 117 tests passed, including persistence, unchanged-text embedding reuse, selected
+  evidence isolation and Streamlit shortlist/dismiss/application-form interactions.
+  Position details and the table use the same current research-fit assessment;
+  displaying it leaves the stored advert and application decisions unchanged.
+- Regression checks cover negated restrictions, explicit PhD/postdoc alternatives,
+  yearless deadlines across restart and refresh, empty-page skipping and distinct
+  Inbox/Needs checking views. These use temporary data and mocked model responses;
+  no new live crawl or model evaluation was run for the 6 December fixes.
+- Synthetic relevance examples check that method-plus-biomedical adverts outrank
+  medical-only text and that missing biomedical context remains reviewable. Query
+  rotation, preview agreement, private-profile editing and unchanged request limits
+  are tested. These checks do not measure relevance on real search results.
+- The separate real-model synthetic run extracted both sample adverts and passed
+  all ten expected-text/citation/abstention checks. Manual review confirmed the
+  eight answers against their source passages and both unsupported-question abstentions.
+- Fresh collection: an initial search returned no results; a separately approved
+  shorter-query search collected three advert pages using three additional scrapes.
+  Two rows passed extraction and textual-support validation; one was rejected.
+  These are review candidates, not established personal fits or admission eligibility.
+- One fresh-advert answer was manually checked against its cited funding passage.
+  Candidate-link prioritization was added after this live collection and is covered
+  by regression tests, not an additional live crawl.
+- A paired local timing check on the same three saved public pages took 65.11s
+  with the earlier batch/loading settings and 38.43s with the revised settings
+  (six extraction calls reduced to four). Both runs saved two rows and rejected
+  one; excerpt checks passed. This excludes collection time and is one comparison,
+  not a general speed guarantee. One eligibility field changed to `unknown`.
+  Manual review found a qualification word incorrectly used as funding in both
+  runs; a subsequent targeted check now clears that value. Extraction and matching
+  remain fallible. The new multi-source controls have not been tested with a fresh
+  paid crawl or a representative set of relevant/missed positions.
+- Local server health and Streamlit framework tests passed. Browser screenshot
+  inspection could not be completed because the computer-use browser timed out.
+
+These are small controlled checks, not a claim of general answer accuracy. Earlier
+development runs exposed citation-copying failures and an Ollama embedding-process
+crash; short source aliases, concise prompts and releasing models before switching
+between extraction and embedding were introduced to address these issues.
+Resource-related model failures remain possible.
+
+### Earlier CLI Results
 
 The saved crawl dated 2026-09-04 contains 37 documents and 375 evidence chunks.
 Re-extraction on 2026-09-05 returned 2 opportunities with matching source excerpts,
@@ -150,9 +304,10 @@ Example extracted rows:
 - Textual support checks verify excerpt presence, not factual truth or whether an excerpt refers to the correct vacancy. Review original adverts before applying.
 - Answer checks require citations and reject IDs outside retrieved context; they do not verify every claim's meaning. Unverified answers are withheld with a clear message.
 - Missing/rolling deadlines are allowed by policy, not confirmed open. Invalid deadlines are excluded. Results describe crawl-date snapshots, not current availability.
-- Countries require explicit country text. Source selection targets Europe/UK but does not guarantee geographical coverage or completeness.
-- Shortened context and small local models can miss relevant evidence. Optional LLM extraction remains experimental.
-- The reliable structured extractor currently targets clean `jobs.ac.uk` advert pages. Other source formats are collected and searchable but often skipped during table extraction.
+- Countries require explicit country text. Queries now target broader biomedical-AI interests globally, but existing source coverage remains uneven.
+- Small local models can miss relevant evidence. Model extraction uses bounded batches covering all chunks, but can still omit fields or reject valid adverts.
+- Supported URL patterns identify individual adverts conservatively. Site changes can cause missing candidates; unsupported pages are reported, not recursively crawled.
+- Selected-position chat uses complete passages within a context budget, not every passage. Comparisons may miss evidence. Too-large selections ask you to select fewer positions.
 - Firecrawl collection requires a hosted API key, although model inference, embeddings, indexing, retrieval, and evaluation run locally.
 - Saved-answer fixture checks do not establish the accuracy or freshness of live advertisements.
 - Re-indexing the same run replaces its existing collection. A failed rebuild may require another `pra index`; rebuilding is not transactional.
@@ -163,6 +318,19 @@ Run the tests with `uv run python -m unittest discover -s tests -v`.
 Index integration tests use a temporary Chroma database and fake embeddings;
 they check library integration, not semantic retrieval accuracy. They skip when
 the AI dependencies are absent. Tests do not require Firecrawl or Ollama calls.
+
+Opt-in actual-model evaluation:
+
+```bash
+uv run python scripts/evaluate_tracker.py
+```
+
+This uses two explicitly synthetic adverts, real Ollama extraction/embeddings/answers,
+a temporary tracker, eight answerable questions and two unsupported questions.
+It writes `data/outputs/tracker-model-evaluation.json` for manual source review.
+Expected-text and citation checks are separate from semantic correctness; this is
+not a representative accuracy benchmark. The ten saved-answer fixture checks remain
+in the ordinary test suite and do not call models.
 
 Unexpected library and programming errors retain their Python tracebacks.
 Expected failures such as missing saved data, network errors, and malformed
@@ -191,6 +359,9 @@ Live crawl data, Chroma indexes, model files, credentials, generated outputs, ca
 
 ```text
 src/private_research_assistant/
+  workflow.py               Manual refresh orchestration
+  tracker.py                SQLite decisions and incremental Chroma evidence
+  matching.py               Private profile and explicit fit/uncertainty rules
   cli.py                    Command entry points
   config.py                 Settings, .env loading, and Ollama model setup
   sources.py                Source sites and search queries
@@ -208,13 +379,14 @@ src/private_research_assistant/
   demo.py                   Shared synthetic advert chunks for tests
 tests/                       Unit tests for the evidence pipeline
   test_evaluation.py        Ten saved-answer fixture consistency checks
+app.py                       Streamlit browser interface
+scripts/evaluate_tracker.py  Opt-in real-model check on synthetic adverts
 ```
 
 ## Future Work
 
-Version 0.1 uses explicit CLI stages. Planned extensions include autonomous tool
-selection with execution traces and stopping criteria, additional source parsers,
-and an end-to-end retrieval and answer evaluation set.
+Title-and-link-only archiving, broader source coverage, better relevance evaluation
+and a public read-only demonstration. Autonomous agents are deferred.
 
 ## License
 

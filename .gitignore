@@ -13,6 +13,7 @@ sources/
 .codex/
 
 # Local notes and application material.
+/decisions.md
 docs/cv_entry.md
 docs/learning.md
 
@@ -21,6 +22,8 @@ data/raw/
 data/chroma/
 data/processed/
 data/outputs/
+data/tracker/
+data/profile.json
 .firecrawl/
 
 # Local Ollama and model artifacts 

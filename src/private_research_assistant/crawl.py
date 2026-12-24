@@ -101,7 +101,7 @@ def _normalize_search_result(source: SourceConfig, item: dict[str, Any], index: 
     metadata = item.get("metadata") if isinstance(item.get("metadata"), dict) else {}
     url = item.get("url") or metadata.get("sourceURL") or metadata.get("source_url") or ""
     title = item.get("title") or metadata.get("title") or url
-    markdown = item.get("markdown") or item.get("content") or item.get("description") or ""
+    markdown = item.get("markdown") or ""
     doc_hash = hashlib.sha1(f"{source.source_id}:{url}:{index}".encode("utf-8")).hexdigest()[:10]
     return {
         "doc_id": f"{source.source_id}-{doc_hash}",
@@ -122,7 +122,14 @@ class FirecrawlClient:
 
     def __post_init__(self) -> None:
         if not self.api_key:
-            raise UserFacingError("Missing FIRECRAWL_API_KEY. Copy .env.example to .env and add your key (Its free upto a limit, DW ;) ")
+            raise UserFacingError("Missing FIRECRAWL_API_KEY. Add it to .env before collecting pages.")
+
+    def scrape(self, url: str) -> dict[str, Any]:
+        response = self._post("/v2/scrape", {"url": url, "formats": ["markdown"], "onlyMainContent": True})
+        data = response.get("data", {})
+        if not isinstance(data, dict):
+            raise UserFacingError("Firecrawl returned an unexpected scrape response.")
+        return {**data, "url": data.get("metadata", {}).get("sourceURL", url)}
 
     def search(
         self,

@@ -69,12 +69,3 @@ def clear_unsupported_fields(opportunity: Opportunity, chunks: dict[str, Any]) -
             setattr(opportunity, name, UNKNOWN)
             opportunity.evidence_refs.pop(name, None)
     return opportunity
-
-
-def collect_cited_refs(opportunity: Opportunity) -> list[str]:
-    refs: list[str] = []
-    for field_refs in opportunity.evidence_refs.values():
-        for ref in field_refs:
-            if ref not in refs:
-                refs.append(ref)
-    return refs

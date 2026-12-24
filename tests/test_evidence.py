@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import unittest
 
-from private_research_assistant.evidence import clear_unsupported_fields, collect_cited_refs, validate_evidence_refs
+from private_research_assistant.evidence import clear_unsupported_fields, validate_evidence_refs
 from private_research_assistant.models import Opportunity
 
 
@@ -40,14 +40,6 @@ class EvidenceValidationTests(unittest.TestCase):
         opportunity = Opportunity(title="A PhD", evidence_refs={"title": ["c1"]})
         result = validate_evidence_refs(opportunity, {"c1": {"text": "A PhD"}})
         self.assertTrue(result.passing)
-
-    def test_collects_unique_refs(self) -> None:
-        opportunity = Opportunity(
-            title="A PhD",
-            deadline="30 Sep 2026",
-            evidence_refs={"title": ["c1"], "deadline": ["c1", "c2"]},
-        )
-        self.assertEqual(collect_cited_refs(opportunity), ["c1", "c2"])
 
 
 if __name__ == "__main__":

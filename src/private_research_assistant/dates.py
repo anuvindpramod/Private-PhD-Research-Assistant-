@@ -59,7 +59,7 @@ def parse_deadline_text(text: str | None, reference_date: date | None = None) ->
     reference_date = reference_date or date.today()
     normalized = " ".join(str(text).strip().replace(",", " ").split())
     lower = normalized.lower()
-    if lower in UNKNOWN_VALUES or any(phrase in lower for phrase in ROLLING_PHRASES):
+    if lower in UNKNOWN_VALUES:
         return None
 
     iso_match = re.search(r"\b(20\d{2})[-/](\d{1,2})[-/](\d{1,2})\b", normalized)
@@ -96,7 +96,9 @@ def parse_deadline_text(text: str | None, reference_date: date | None = None) ->
     return None
 
 
-def is_active_deadline(deadline: str | None, reference_date: date | None = None) -> bool:
+def is_active_deadline(
+    deadline: str | None, reference_date: date | None = None, *, snapshot_date: date | None = None,
+) -> bool:
     """Reject closure/expired dates; allow missing or rolling deadlines by policy."""
     reference_date = reference_date or date.today()
     if deadline is None:
@@ -104,12 +106,14 @@ def is_active_deadline(deadline: str | None, reference_date: date | None = None)
     lower = " ".join(str(deadline).strip().lower().split())
     if any(phrase in lower for phrase in EXPIRED_PHRASES):
         return False
-    if lower in UNKNOWN_VALUES or any(phrase in lower for phrase in ROLLING_PHRASES):
+    if lower in UNKNOWN_VALUES:
         return True
-    parsed = parse_deadline_text(deadline, reference_date)
-    if parsed is None:
+    parsed = parse_deadline_text(deadline, snapshot_date or reference_date)
+    if parsed is not None:
+        return parsed >= reference_date
+    if re.search(r"\d", lower):
         return False
-    return parsed >= reference_date
+    return any(phrase in lower for phrase in ROLLING_PHRASES)
 
 
 def _normalize_year(value: str) -> int:
