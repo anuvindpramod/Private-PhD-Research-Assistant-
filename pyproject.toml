@@ -17,6 +17,7 @@ dependencies = [
   "llama-index-embeddings-ollama>=0.6.0",
   "llama-index-vector-stores-chroma>=0.4.0",
   "fastapi[standard]>=0.168.4",
+  "httpx>=0.28.1",
 ]
 
 [project.scripts]

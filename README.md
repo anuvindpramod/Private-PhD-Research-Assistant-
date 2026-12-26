@@ -11,15 +11,19 @@ Hosted Firecrawl collects public pages. Ollama runs Qwen3 and qwen3-embedding:0.
 
 ```mermaid
 flowchart LR
-    A[Manual refresh] --> B[Firecrawl search and bounded scrapes]
+    UI[Streamlit] -->|POST /refresh| A[FastAPI background job]
+    UI -->|GET /refresh/job_id| P[FastAPI job status]
+    A --> P
+    A --> B[Firecrawl search and bounded scrapes]
     B --> C[Advert text and LlamaIndex chunks]
     C --> D[Parser or Qwen3 extraction]
     D --> E[Evidence checks and profile matching]
     E --> F[Qwen3 embeddings for new text]
     F --> G[(ChromaDB evidence)]
     E --> H[(SQLite facts and user decisions)]
-    H --> I[Inbox and shortlist]
-    I --> J[Selected-position retrieval]
+    H --> I[FastAPI dashboard]
+    I -->|Inbox and shortlist| UI
+    UI -->|POST /ask| J[Selected-position retrieval]
     G --> J
     J --> K[Qwen3 answer and citation checks]
 ```
@@ -28,11 +32,29 @@ Raw crawl data and the vector database stay on the local machine and are exclude
 
 ## Local Application
 
-After setup, launch the app bound only to your machine:
+After [setup](#setup), open two terminals in the project root. Start FastAPI in the first.
+
+```bash
+uv run uvicorn api:app --host 127.0.0.1 --port 8000 --workers 1
+```
+
+Check [API health](http://127.0.0.1:8000/health) or inspect [the routes](http://127.0.0.1:8000/docs).
+Leave that terminal running and start Streamlit in the second.
 
 ```bash
 uv run streamlit run app.py --server.address 127.0.0.1 --browser.gatherUsageStats false
 ```
+
+Open [the tracker](http://127.0.0.1:8501). Streamlit calls FastAPI using HTTPX.
+It defaults to `http://127.0.0.1:8000`. To change the address, set `PRA_API_URL`
+in the Streamlit terminal. Keep both services local. The API exposes private
+profile data and notes without authentication.
+
+Previewing queries is free of Firecrawl calls. Clicking Refresh starts one job.
+Streamlit checks its progress every two seconds. While it runs, you can browse
+saved positions. Editing and chat resume when it finishes. Use one API worker
+because the job ID and lock live in memory. Restarting FastAPI loses the current
+job status. Check the last saved report before starting another search.
 
 1. Select one source (the default), or explicitly choose up to three, and refresh
    manually. Each selected source makes one search (at most five results) and at
@@ -236,9 +258,9 @@ lets you read the saved results. These checks are not a RAG accuracy benchmark.
 
 ## Verification
 
-Current tracker verification (automated checks rerun 2026-12-06; live checks 2026-12-05):
+Current tracker verification (earlier live checks from 2026-12-05)
 
-- 117 tests passed, including persistence, unchanged-text embedding reuse, selected
+- 121 tests passed, including persistence, unchanged-text embedding reuse, selected
   evidence isolation and Streamlit shortlist/dismiss/application-form interactions.
   Position details and the table use the same current research-fit assessment;
   displaying it leaves the stored advert and application decisions unchanged.
@@ -269,8 +291,10 @@ Current tracker verification (automated checks rerun 2026-12-06; live checks 202
   runs; a subsequent targeted check now clears that value. Extraction and matching
   remain fallible. The new multi-source controls have not been tested with a fresh
   paid crawl or a representative set of relevant/missed positions.
-- Local server health and Streamlit framework tests passed. Browser screenshot
-  inspection could not be completed because the computer-use browser timed out.
+- Streamlit and FastAPI passed a local HTTP check with an isolated tracker and
+  simulated search. The check loaded a sample advert, switched views and followed
+  one refresh through completion. Separate integration tests use simulated model
+  answers. These checks do not measure live retrieval quality.
 
 These are small controlled checks, not a claim of general answer accuracy. Earlier
 development runs exposed citation-copying failures and an Ollama embedding-process
@@ -379,7 +403,8 @@ src/private_research_assistant/
   demo.py                   Shared synthetic advert chunks for tests
 tests/                       Unit tests for the evidence pipeline
   test_evaluation.py        Ten saved-answer fixture consistency checks
-app.py                       Streamlit browser interface
+api.py                       FastAPI routes, tracker access and refresh job status
+app.py                       Streamlit interface and HTTPX requests
 scripts/evaluate_tracker.py  Opt-in real-model check on synthetic adverts
 ```
 

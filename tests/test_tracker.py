@@ -1,10 +1,15 @@
 import json
 import os
+import runpy
 import tempfile
 import unittest
 from datetime import date
 from pathlib import Path
 from unittest.mock import Mock, patch
+
+import httpx
+from fastapi.testclient import TestClient
+from streamlit.testing.v1 import AppTest
 
 from private_research_assistant import UserFacingError
 from private_research_assistant.demo import sample_chunks
@@ -12,7 +17,7 @@ from private_research_assistant.dates import is_active_deadline
 from private_research_assistant.extraction import extract_document
 from private_research_assistant.matching import DEFAULT_PROFILE, assess_fit, research_match, topic_matches
 from private_research_assistant.models import Opportunity
-from private_research_assistant.retrieval import answer_from_evidence, ask_selected
+from private_research_assistant.retrieval import AnswerResult, RetrievedEvidence, answer_from_evidence, ask_selected
 from private_research_assistant.sources import CURATED_SOURCES
 from private_research_assistant.tracker import Tracker, normalize_url
 from private_research_assistant.workflow import advert_text, collect_adverts, planned_queries, process_documents, refresh
@@ -519,33 +524,33 @@ class ExtractionRegressionTests(unittest.TestCase):
 
     def test_negated_and_mixed_restrictions_are_reviewable(self):
         cases = [
-            {"eligibility": "No medical degree is required."},
-            {"eligibility": "A medical degree is not required."},
-            {"eligibility": "A medical degree is required. A medical degree is not required."},
-            {"eligibility": "Not only EU citizens can apply."},
-            {"eligibility": "Minimum GPA of 9/10 is preferred, not mandatory."},
-            {"funding": "This is not a self-funded PhD. Tuition and a stipend are covered."},
-            {"funding": "Self-funded applicants or fully funded scholarship applicants may apply."},
+            Opportunity(eligibility="No medical degree is required."),
+            Opportunity(eligibility="A medical degree is not required."),
+            Opportunity(eligibility="A medical degree is required. A medical degree is not required."),
+            Opportunity(eligibility="Not only EU citizens can apply."),
+            Opportunity(eligibility="Minimum GPA of 9/10 is preferred, not mandatory."),
+            Opportunity(funding="This is not a self-funded PhD. Tuition and a stipend are covered."),
+            Opportunity(funding="Self-funded applicants or fully funded scholarship applicants may apply."),
         ]
         profile = {**DEFAULT_PROFILE, "cgpa_out_of_10": 8.0}
-        for fields in cases:
-            with self.subTest(fields=fields):
-                result = assess_fit(Opportunity(**fields), sample_chunks(), profile, date(2026, 12, 6))
+        for opportunity in cases:
+            with self.subTest(opportunity=opportunity):
+                result = assess_fit(opportunity, sample_chunks(), profile, date(2026, 12, 6))
                 self.assertEqual(result["exclusions"], [])
                 self.assertNotEqual(result["eligibility"], "Ineligible")
 
     def test_clear_restrictions_still_exclude(self):
         cases = [
-            {"eligibility": "A medical degree is required."},
-            {"eligibility": "EU citizens only."},
-            {"eligibility": "Minimum GPA of 9/10."},
-            {"funding": "Self-funded PhD."},
-            {"funding": "No funding is available."},
-            {"country": "Saudi Arabia"},
+            Opportunity(eligibility="A medical degree is required."),
+            Opportunity(eligibility="EU citizens only."),
+            Opportunity(eligibility="Minimum GPA of 9/10."),
+            Opportunity(funding="Self-funded PhD."),
+            Opportunity(funding="No funding is available."),
+            Opportunity(country="Saudi Arabia"),
         ]
-        for fields in cases:
-            with self.subTest(fields=fields):
-                result = assess_fit(Opportunity(**fields), sample_chunks(),
+        for opportunity in cases:
+            with self.subTest(opportunity=opportunity):
+                result = assess_fit(opportunity, sample_chunks(),
                                     {**DEFAULT_PROFILE, "cgpa_out_of_10": 8.0}, date(2026, 12, 6))
                 self.assertTrue(result["exclusions"])
 
@@ -579,151 +584,230 @@ class ExtractionRegressionTests(unittest.TestCase):
 
 
 class BrowserAppTests(unittest.TestCase):
+    def setUp(self):
+        root = Path(__file__).resolve().parents[1]
+        self.app_path = str(root / "app.py")
+        self.directory = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(patch.dict(os.environ, {
+            "PRA_PROJECT_ROOT": self.directory,
+            "PRA_API_URL": "http://testserver",
+            "FIRECRAWL_API_KEY": "offline-test-only",
+        }))
+        self.enterContext(patch("private_research_assistant.crawl.FirecrawlClient._post",
+                                side_effect=AssertionError("Unexpected Firecrawl call")))
+        self.api = runpy.run_path(str(root / "api.py"))
+        self.tracker = self.api["tracker"]
+        self.client = self.enterContext(TestClient(self.api["app"]))
+        self.enterContext(patch("httpx.request", self.request))
+        self.enterContext(patch("httpx.get", lambda url, **kw: self.request("GET", url, **kw)))
+
+    def request(self, method, url, **kwargs):
+        # Route the UI through FastAPI in memory, even when a personal server is running.
+        kwargs.pop("timeout", None)
+        response = self.client.request(method, url, **kwargs)
+        return httpx.Response(response.status_code, content=response.content,
+                              headers=response.headers, request=httpx.Request(method, url))
+
+    def test_refresh_requires_key_and_keeps_dashboard_visible(self):
+        with patch.dict(os.environ, FIRECRAWL_API_KEY=""):
+            app = AppTest.from_file(self.app_path, default_timeout=60).run()
+            app.button(key="refresh").click().run()
+        self.assertFalse(app.exception)
+        self.assertIn("Firecrawl is not configured", app.error[0].value)
+        self.assertNotIn("refresh_id", app.session_state)
+        self.assertEqual(app.radio[0].value, "Inbox")
+
+    def test_polling_running_failed_and_expired_jobs_does_not_repeat_search(self):
+        app = AppTest.from_file(self.app_path, default_timeout=60).run()
+        job = self.api["latest_job"]
+        job.update(job_id="test", status="running", message="Reading sample adverts")
+        app.session_state["refresh_id"] = "test"
+        app.run()
+        self.assertTrue(app.button(key="refresh").disabled)
+        self.assertTrue(any("Reading sample adverts" in item.value for item in app.info))
+        job.update(status="failed", message="Refresh interrupted")
+        app.run()
+        self.assertIn("Refresh interrupted", app.error[0].value)
+        self.assertNotIn("refresh_id", app.session_state)
+        app.session_state["refresh_id"] = "expired"
+        app.run()
+        self.assertIn("expired", app.error[0].value)
+        self.assertFalse(app.button(key="refresh").disabled)
+        self.assertNotIn("refresh_id", app.session_state)
+        self.assertIsNone(self.tracker.last_refresh())
+
+    def test_dashboard_limits_private_data_and_respects_dismissal(self):
+        url = "https://example.org/phd"
+        key = self.tracker.identity(url)
+        self.tracker.save(url, "test", Opportunity(title="PhD"), {}, sample_chunks(), "2026-12-04")
+        route = f"/opportunities/{key}"
+        self.client.patch(route, json={"notes": "Private", "review": "shortlist"})
+        row = self.client.get("/dashboard").json()[0]
+        self.assertNotIn("notes", row)
+        self.assertNotIn("chunks", row)
+        details = self.client.get(f"/dashboard/{key}").json()
+        self.assertEqual(details["notes"], "Private")
+        self.assertEqual(details["version"], row["version"])
+        alias = {"url": "https://example.org/alternate"}
+        self.assertEqual(self.client.post(route + "/aliases", json=alias).status_code, 200)
+        self.assertEqual(self.tracker.identity(alias["url"]), key)
+        self.client.patch(route, json={"review": "dismissed"})
+        self.assertEqual(self.client.get(f"/dashboard/{key}").status_code, 404)
+        self.assertEqual(self.client.get("/dashboard").json(), [])
+        self.assertEqual(self.client.post(route + "/aliases", json=alias).status_code, 404)
+
+    def test_selected_chat_clears_on_changed_evidence(self):
+        url = "https://example.org/phd"
+        key = self.tracker.identity(url)
+        row = Opportunity(title="PhD in medical AI")
+        self.tracker.save(url, "original", row, {}, sample_chunks(), "2026-12-04")
+        app = AppTest.from_file(self.app_path, default_timeout=60).run()
+        app.session_state[f"table-Inbox-{key}"] = {
+            "edited_rows": {0: {"Select": True}}, "added_rows": [], "deleted_rows": [],
+        }
+        app.run()
+        evidence = RetrievedEvidence("demo#1", row.title, url, "Tuition is covered")
+        answer = AnswerResult("Tuition [demo#1]", [evidence])
+        ask = Mock(return_value=answer)
+        with patch.dict(self.api["ask"].__globals__, ask_selected=ask):
+            app.chat_input[0].set_value("Funding?").run()
+        ask.assert_called_once_with(self.tracker, [key], "Funding?")
+        self.assertEqual(app.session_state["messages"][-1]["sources"][0]["url"], url)
+        self.tracker.save(url, "updated", row, {}, sample_chunks(), "2026-12-05")
+        app.run()
+        self.assertFalse(app.exception)
+        self.assertEqual(app.session_state["messages"], [])
+
     def test_needs_checking_shows_only_adverts_with_specific_questions(self):
-        from streamlit.testing.v1 import AppTest
-        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {"PRA_PROJECT_ROOT": directory}):
-            tracker = Tracker(directory)
-            chunks = [{"evidence_id": "test#chunk-1", "text": "Develop new methods in multimodal learning for clinical data."}]
-            for title, funding in (("Complete advert", "Tuition and a stipend"), ("Missing funding", "unknown")):
-                opportunity = Opportunity(title=title, country="Germany", deadline="30 September 2099",
-                                          funding=funding, eligibility="Applicants need a relevant master's degree.")
-                tracker.save(f"https://example.org/{title.replace(' ', '-')}", title, opportunity,
-                             assess_fit(opportunity, chunks, DEFAULT_PROFILE), chunks, "2026-12-06")
-            app = AppTest.from_file(str(Path(__file__).resolve().parents[1] / "app.py"), default_timeout=60).run()
-            self.assertFalse(app.exception)
-            self.assertEqual(set(app.dataframe[0].value["Title"]), {"Complete advert", "Missing funding"})
-            app.radio[0].set_value("Needs checking").run()
-            self.assertFalse(app.exception)
-            self.assertEqual(list(app.dataframe[0].value["Title"]), ["Missing funding"])
+        tracker = self.tracker
+        chunks = [{"evidence_id": "test#chunk-1", "text": "Develop new methods in multimodal learning for clinical data."}]
+        for title, funding in (("Complete advert", "Tuition and a stipend"), ("Missing funding", "unknown")):
+            opportunity = Opportunity(title=title, country="Germany", deadline="30 September 2099",
+                                      funding=funding, eligibility="Applicants need a relevant master's degree.")
+            tracker.save(f"https://example.org/{title.replace(' ', '-')}", title, opportunity,
+                         assess_fit(opportunity, chunks, DEFAULT_PROFILE), chunks, "2026-12-06")
+        app = AppTest.from_file(self.app_path, default_timeout=60).run()
+        self.assertFalse(app.exception)
+        self.assertEqual(set(app.dataframe[0].value["Title"]), {"Complete advert", "Missing funding"})
+        app.radio[0].set_value("Needs checking").run()
+        self.assertFalse(app.exception)
+        self.assertEqual(list(app.dataframe[0].value["Title"]), ["Missing funding"])
 
     def test_legacy_yearless_deadline_uses_first_seen_and_retains_shortlist(self):
-        from streamlit.testing.v1 import AppTest
-        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {"PRA_PROJECT_ROOT": directory}):
-            tracker = Tracker(directory)
-            opportunity = Opportunity(title="PhD in multimodal clinical learning", deadline="15 December")
-            chunks = [{"evidence_id": "test#chunk-1", "text": "Multimodal learning. Deadline: 15 December."}]
-            tracker.save("https://example.org/phd", "test", opportunity, {}, chunks, "2026-12-04")
-            saved = tracker.list_adverts()[0]
-            tracker.update_decision(saved["id"], "shortlist", "Applied", notes="Preserve")
-            with patch("private_research_assistant.matching.date") as clock:
-                clock.today.return_value = date(2027, 1, 1)
-                app = AppTest.from_file(str(Path(__file__).resolve().parents[1] / "app.py"), default_timeout=60).run()
-                app.radio[0].set_value("Shortlist").run()
-            self.assertFalse(app.exception)
-            self.assertTrue(any("Deadline has passed" in warning.value for warning in app.warning))
-            self.assertTrue(any("Interpreted deadline: 2026-12-15" in caption.value for caption in app.caption))
-            unchanged = tracker.get(saved["id"])
-            self.assertEqual(unchanged["assessment"], {})
-            self.assertEqual((unchanged["status"], unchanged["notes"]), ("Applied", "Preserve"))
+        tracker = self.tracker
+        opportunity = Opportunity(title="PhD in multimodal clinical learning", deadline="15 December")
+        chunks = [{"evidence_id": "test#chunk-1", "text": "Multimodal learning. Deadline: 15 December."}]
+        tracker.save("https://example.org/phd", "test", opportunity, {}, chunks, "2026-12-04")
+        saved = tracker.list_adverts()[0]
+        tracker.update_decision(saved["id"], "shortlist", "Applied", notes="Preserve")
+        with patch("private_research_assistant.matching.date") as clock:
+            clock.today.return_value = date(2027, 1, 1)
+            app = AppTest.from_file(self.app_path, default_timeout=60).run()
+            app.radio[0].set_value("Shortlist").run()
+        self.assertFalse(app.exception)
+        self.assertTrue(any("Deadline has passed" in warning.value for warning in app.warning))
+        self.assertTrue(any("Interpreted deadline: 2026-12-15" in caption.value for caption in app.caption))
+        unchanged = tracker.get(saved["id"])
+        self.assertEqual(unchanged["assessment"], {})
+        self.assertEqual((unchanged["status"], unchanged["notes"]), ("Applied", "Preserve"))
 
     def test_details_use_the_same_current_assessment_as_the_table(self):
-        from streamlit.testing.v1 import AppTest
-        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {"PRA_PROJECT_ROOT": directory}):
-            tracker = Tracker(directory)
-            row = Opportunity(title="PhD in multimodal clinical learning", deadline="30 September 2027")
-            chunks = [{"evidence_id": "test#chunk-1", "text": "Multimodal learning for clinical data."}]
-            saved_assessment = assess_fit(row, chunks, DEFAULT_PROFILE)
-            saved_assessment["matched_topics"] = ["old profile match"]
-            tracker.save("https://example.org/phd", "test", row, saved_assessment, chunks, "2026-12-05")
+        tracker = self.tracker
+        row = Opportunity(title="PhD in multimodal clinical learning", deadline="30 September 2027")
+        chunks = [{"evidence_id": "test#chunk-1", "text": "Multimodal learning for clinical data."}]
+        saved_assessment = assess_fit(row, chunks, DEFAULT_PROFILE)
+        saved_assessment["matched_topics"] = ["old profile match"]
+        tracker.save("https://example.org/phd", "test", row, saved_assessment, chunks, "2026-12-05")
 
-            app = AppTest.from_file(str(Path(__file__).resolve().parents[1] / "app.py"), default_timeout=60).run()
+        app = AppTest.from_file(self.app_path, default_timeout=60).run()
 
-            self.assertFalse(app.exception)
-            detail_text = "\n".join(item.value for item in app.markdown)
-            self.assertIn("**Research matches:** multimodal", detail_text)
-            self.assertNotIn("old profile match", detail_text)
-            self.assertEqual(tracker.list_adverts()[0]["assessment"]["matched_topics"], ["old profile match"])
+        self.assertFalse(app.exception)
+        detail_text = "\n".join(item.value for item in app.markdown)
+        self.assertIn("**Research matches:** multimodal", detail_text)
+        self.assertNotIn("old profile match", detail_text)
+        self.assertEqual(tracker.list_adverts()[0]["assessment"]["matched_topics"], ["old profile match"])
 
     def test_blank_query_uses_visible_plan_and_profile_changes_are_saved(self):
-        from streamlit.testing.v1 import AppTest
-        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {"PRA_PROJECT_ROOT": directory}):
-            with patch("private_research_assistant.workflow.FirecrawlClient") as client:
-                client.return_value.search.return_value = []
-                app = AppTest.from_file(str(Path(__file__).resolve().parents[1] / "app.py"), default_timeout=60).run()
-                self.assertTrue(any(DEFAULT_PROFILE["search_queries"][0] in item.value for item in app.markdown))
-                self.assertEqual(next(item for item in app.text_input if "Research search terms" in item.label).value, "")
-                next(item for item in app.button if item.label == "Refresh opportunities").click().run()
-                self.assertFalse(app.exception)
-                self.assertEqual(client.return_value.search.call_args.args[0], DEFAULT_PROFILE["search_queries"][0])
-                app.run()
-                self.assertTrue(any(DEFAULT_PROFILE["search_queries"][1] in item.value for item in app.markdown))
-            next(item for item in app.text_area if "Biomedical context phrases" in item.label).set_value("clinical\npathology")
-            next(item for item in app.text_area if "Research search queries" in item.label).set_value("PhD personalised healthcare")
-            next(item for item in app.button if item.label == "Save private profile").click().run()
-            saved = json.loads((Path(directory) / "data/profile.json").read_text())
-            self.assertEqual(saved["biomedical_topics"], ["clinical", "pathology"])
-            self.assertEqual(saved["search_queries"], ["PhD personalised healthcare"])
+        with patch("private_research_assistant.workflow.FirecrawlClient") as client:
+            client.return_value.search.return_value = []
+            app = AppTest.from_file(self.app_path, default_timeout=60).run()
+            self.assertTrue(any(DEFAULT_PROFILE["search_queries"][0] in item.value for item in app.markdown))
+            self.assertEqual(next(item for item in app.text_input if "Research search terms" in item.label).value, "")
+            next(item for item in app.button if item.label == "Refresh opportunities").click().run()
+            self.assertFalse(app.exception)
+            client.return_value.search.assert_called_once()
+            self.assertNotIn("refresh_id", app.session_state)
+            self.assertEqual(client.return_value.search.call_args.args[0], DEFAULT_PROFILE["search_queries"][0])
+            app.run()
+            self.assertTrue(any(DEFAULT_PROFILE["search_queries"][1] in item.value for item in app.markdown))
+        next(item for item in app.text_area if "Biomedical context phrases" in item.label).set_value("clinical\npathology")
+        next(item for item in app.text_area if "Research search queries" in item.label).set_value("PhD personalised healthcare")
+        next(item for item in app.button if item.label == "Save private profile").click().run()
+        saved = json.loads((Path(self.directory) / "data/profile.json").read_text())
+        self.assertEqual(saved["biomedical_topics"], ["clinical", "pathology"])
+        self.assertEqual(saved["search_queries"], ["PhD personalised healthcare"])
 
     def test_source_budget_and_extraction_failure_are_visible(self):
-        from streamlit.testing.v1 import AppTest
-        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {"PRA_PROJECT_ROOT": directory}):
-            Tracker(directory).save_refresh_report({
-                "checked_at": "2026-12-05", "documents": 1,
-                "warnings": [{"kind": "scrape_budget_reached", "count": 15},
-                             {"kind": "unsupported_title", "title": "Medical AI project",
-                              "url": "https://example.org/missed-advert"}]})
-            app = AppTest.from_file(str(Path(__file__).resolve().parents[1] / "app.py"), default_timeout=60).run()
-            self.assertFalse(app.exception)
-            self.assertTrue(any("15 candidate links" in item.value for item in app.info))
-            self.assertTrue(any("title could not be supported" in item.value for item in app.markdown))
-            app.multiselect[0].set_value(list(CURATED_SOURCES[:2])).run()
-            self.assertFalse(app.exception)
-            self.assertTrue(any("2 searches, up to 10 search results and 6 additional" in item.value for item in app.caption))
-            app.multiselect[0].set_value([]).run()
-            self.assertTrue(next(item for item in app.button if item.label == "Refresh opportunities").disabled)
+        Tracker(self.directory).save_refresh_report({
+            "checked_at": "2026-12-05", "documents": 1,
+            "warnings": [{"kind": "scrape_budget_reached", "count": 15},
+                         {"kind": "unsupported_title", "title": "Medical AI project",
+                          "url": "https://example.org/missed-advert"}]})
+        app = AppTest.from_file(self.app_path, default_timeout=60).run()
+        self.assertFalse(app.exception)
+        self.assertTrue(any("15 candidate links" in item.value for item in app.info))
+        self.assertTrue(any("title could not be supported" in item.value for item in app.markdown))
+        app.multiselect[0].set_value([s.source_id for s in CURATED_SOURCES[:2]]).run()
+        self.assertFalse(app.exception)
+        self.assertTrue(any("2 searches, up to 10 search results and 6 additional" in item.value for item in app.caption))
+        app.multiselect[0].set_value([]).run()
+        self.assertTrue(next(item for item in app.button if item.label == "Refresh opportunities").disabled)
 
     def test_table_selection_keeps_then_dismisses_position(self):
-        from streamlit.testing.v1 import AppTest
-        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {"PRA_PROJECT_ROOT": directory}):
-            tracker = Tracker(directory)
-            row = Opportunity(title="PhD in medical AI", deadline="30 September 2027")
-            tracker.save("https://example.org/phd", "test", row,
-                         assess_fit(row, sample_chunks(), DEFAULT_PROFILE), sample_chunks(), "2026-12-04")
-            key = tracker.identity("https://example.org/phd")
-            app = AppTest.from_file(str(Path(__file__).resolve().parents[1] / "app.py"), default_timeout=60).run()
-            app.session_state[f"table-Inbox-{key}"] = {"edited_rows": {0: {"Select": True}}, "added_rows": [], "deleted_rows": []}
-            app.run()
-            keep = next(button for button in app.button if button.label == "Keep selected")
-            self.assertFalse(keep.disabled)
-            keep.click().run()
-            self.assertEqual(tracker.get(key)["review"], "shortlist")
-            app.radio[0].set_value("Shortlist").run()
-            app.session_state[f"table-Shortlist-{key}"] = {"edited_rows": {0: {"Select": True}}, "added_rows": [], "deleted_rows": []}
-            app.run()
-            next(button for button in app.button if button.label == "Dismiss selected").click().run()
-            self.assertFalse(app.exception)
-            self.assertEqual(tracker.list_adverts(), [])
+        tracker = self.tracker
+        row = Opportunity(title="PhD in medical AI", deadline="30 September 2027")
+        tracker.save("https://example.org/phd", "test", row,
+                     assess_fit(row, sample_chunks(), DEFAULT_PROFILE), sample_chunks(), "2026-12-04")
+        key = tracker.identity("https://example.org/phd")
+        app = AppTest.from_file(self.app_path, default_timeout=60).run()
+        app.session_state[f"table-Inbox-{key}"] = {"edited_rows": {0: {"Select": True}}, "added_rows": [], "deleted_rows": []}
+        app.run()
+        keep = next(button for button in app.button if button.label == "Keep selected")
+        self.assertFalse(keep.disabled)
+        keep.click().run()
+        self.assertEqual(tracker.get(key)["review"], "shortlist")
+        app.radio[0].set_value("Shortlist").run()
+        app.session_state[f"table-Shortlist-{key}"] = {"edited_rows": {0: {"Select": True}}, "added_rows": [], "deleted_rows": []}
+        app.run()
+        next(button for button in app.button if button.label == "Dismiss selected").click().run()
+        self.assertFalse(app.exception)
+        self.assertEqual(tracker.list_adverts(), [])
 
     def test_shortlist_form_persists_after_restart(self):
-        from streamlit.testing.v1 import AppTest
-        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {"PRA_PROJECT_ROOT": directory}):
-            tracker = Tracker(directory)
-            opportunity = Opportunity(title="PhD in medical AI", country="Germany", deadline="30 September 2027")
-            chunks = sample_chunks()
-            tracker.save("https://example.org/phd", "test", opportunity,
-                         assess_fit(opportunity, chunks, DEFAULT_PROFILE), chunks, "2026-12-04")
-            key = tracker.identity("https://example.org/phd")
-            tracker.update_decision(key, "shortlist")
-            path = str(Path(__file__).resolve().parents[1] / "app.py")
-            app = AppTest.from_file(path, default_timeout=60).run()
-            app.radio[0].set_value("Shortlist").run()
-            self.assertFalse(app.exception)
-            next(item for item in app.selectbox if item.label == "Application status").set_value("Applied")
-            next(item for item in app.text_area if item.label == "Personal notes").set_value("Application submitted")
-            next(item for item in app.button if item.label == "Save tracking").click().run()
-            self.assertFalse(app.exception)
-            self.assertEqual(Tracker(directory).get(key)["status"], "Applied")
-            self.assertEqual(Tracker(directory).get(key)["notes"], "Application submitted")
-            restarted = AppTest.from_file(path, default_timeout=60).run()
-            restarted.radio[0].set_value("Shortlist").run()
-            self.assertEqual(next(item for item in restarted.selectbox if item.label == "Application status").value, "Applied")
+        tracker = self.tracker
+        opportunity = Opportunity(title="PhD in medical AI", country="Germany", deadline="30 September 2027")
+        chunks = sample_chunks()
+        tracker.save("https://example.org/phd", "test", opportunity,
+                     assess_fit(opportunity, chunks, DEFAULT_PROFILE), chunks, "2026-12-04")
+        key = tracker.identity("https://example.org/phd")
+        tracker.update_decision(key, "shortlist")
+        app = AppTest.from_file(self.app_path, default_timeout=60).run()
+        app.radio[0].set_value("Shortlist").run()
+        self.assertFalse(app.exception)
+        next(item for item in app.selectbox if item.label == "Application status").set_value("Applied")
+        next(item for item in app.text_area if item.label == "Personal notes").set_value("Application submitted")
+        next(item for item in app.button if item.label == "Save tracking").click().run()
+        self.assertFalse(app.exception)
+        self.assertEqual(Tracker(self.directory).get(key)["status"], "Applied")
+        self.assertEqual(Tracker(self.directory).get(key)["notes"], "Application submitted")
+        restarted = AppTest.from_file(self.app_path, default_timeout=60).run()
+        restarted.radio[0].set_value("Shortlist").run()
+        self.assertEqual(next(item for item in restarted.selectbox if item.label == "Application status").value, "Applied")
 
     def test_empty_app_and_profile_form(self):
-        from streamlit.testing.v1 import AppTest
-        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {"PRA_PROJECT_ROOT": directory}):
-            app = AppTest.from_file(str(Path(__file__).resolve().parents[1] / "app.py"), default_timeout=60).run()
-            self.assertFalse(app.exception)
-            self.assertEqual(app.title[0].value, "PhD Research Tracker")
-            app.radio[0].set_value("Shortlist").run()
-            self.assertFalse(app.exception)
-            self.assertTrue(app.chat_input[0].disabled)
+        app = AppTest.from_file(self.app_path, default_timeout=60).run()
+        self.assertFalse(app.exception)
+        self.assertEqual(app.title[0].value, "PhD Research Tracker")
+        app.radio[0].set_value("Shortlist").run()
+        self.assertFalse(app.exception)
+        self.assertTrue(app.chat_input[0].disabled)
