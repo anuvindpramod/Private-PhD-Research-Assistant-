@@ -29,3 +29,5 @@ data/profile.json
 # Local Ollama and model artifacts 
 *.gguf
 *.safetensors
+
+.dockerignore

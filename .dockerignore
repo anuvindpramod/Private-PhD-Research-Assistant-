@@ -22,5 +22,5 @@ AGENTS.md
 decisions.md
 .DS_Store
 
-*.gguf
-*.safetensors
+**/*.gguf
+**/*.safetensors
