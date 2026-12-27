@@ -1,5 +1,7 @@
 .DS_Store
 .env
+.env.*
+!.env.example
 .venv/
 __pycache__/
 *.py[cod]
@@ -10,6 +12,7 @@ __pycache__/
 AGENTS.md
 sources/
 .agents/
+.claude/
 .codex/
 
 # Local notes and application material.
@@ -17,17 +20,10 @@ sources/
 docs/cv_entry.md
 docs/learning.md
 
-# Live data and local indexes can become large and change every run.
-data/raw/
-data/chroma/
-data/processed/
-data/outputs/
-data/tracker/
-data/profile.json
+# Local profiles, databases, crawls and generated outputs.
+/data/
 .firecrawl/
 
-# Local Ollama and model artifacts 
+# Local model weights.
 *.gguf
 *.safetensors
-
-.dockerignore

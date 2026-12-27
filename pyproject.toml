@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "private-research-assistant"
 version = "0.1.0"
-description = "A local-first CLI research assistant for evidence-backed AI/ML PhD opportunity discovery."
+description = "A local app for finding biomedical AI PhD positions, checking source passages and tracking applications."
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
