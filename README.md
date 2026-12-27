@@ -1,11 +1,15 @@
 # Private Research Assistant
 
-A local browser application for discovering biomedical-AI PhDs, reviewing evidence,
-shortlisting positions and tracking applications. The original CLI remains available
-for debugging and historical saved runs. This is a manually triggered RAG workflow,
-not an autonomous agent or an admissions eligibility service.
+Find biomedical AI PhD adverts, compare requirements and track applications in a
+private Streamlit dashboard. Select one or more adverts to ask a question such as
+“Which of these positions states a monthly stipend?” The answer links back to
+the passages retrieved from the selected adverts.
 
-Hosted Firecrawl collects public pages. Ollama runs Qwen3 and qwen3-embedding:0.6b embeddings locally; LlamaIndex handles chunking and retrieval, and ChromaDB stores the vector index. Python validators check extracted excerpts, deadlines, and answer citation IDs.
+**Current status** — The Streamlit frontend and FastAPI backend run locally.
+The offline suite passes 121 tests. [Docker packaging and GitHub Actions](#roadmap)
+are next. The public demo and cloud deployment are still planned.
+
+[Setup](#setup) · [Run locally](#local-application) · [Verification](#verification) · [Roadmap](#roadmap)
 
 ## Architecture
 
@@ -28,7 +32,11 @@ flowchart LR
     J --> K[Qwen3 answer and citation checks]
 ```
 
-Raw crawl data and the vector database stay on the local machine and are excluded from Git. Firecrawl is the only hosted component in the current workflow.
+FastAPI runs each manual refresh. Firecrawl searches public websites, LlamaIndex
+splits adverts into passages, and Ollama runs `qwen3:1.7b` and
+`qwen3-embedding:0.6b` locally. SQLite keeps application decisions separate from
+scraped facts. ChromaDB stores the vectors used for retrieval. The original CLI
+remains available for diagnosis and historical runs.
 
 ## Local Application
 
@@ -247,7 +255,7 @@ the ten saved-answer fixture checks and synthetic extraction cases. `extract`
 still checks textual support and deadlines before saving results; `inspect`
 lets you read the saved results. These checks are not a RAG accuracy benchmark.
 
-## Data Flow
+## Historical CLI Data Flow
 
 1. `pra crawl` asks Firecrawl to search the curated source sites and save page text under `data/raw/`.
 2. `pra index` splits that text into smaller chunks, gives each chunk an evidence id, embeds each chunk with Ollama, and stores the vectors in ChromaDB.
@@ -258,9 +266,21 @@ lets you read the saved results. These checks are not a RAG accuracy benchmark.
 
 ## Verification
 
-Current tracker verification (earlier live checks from 2026-12-05)
+The three checks below answer different questions.
 
-- 121 tests passed, including persistence, unchanged-text embedding reuse, selected
+| Check | What it measures |
+| --- | --- |
+| Offline suite, 121 tests | Checks extraction, filtering, persistence, API and dashboard behaviour with temporary data and simulated external calls. |
+| Ten saved-answer cases within that suite | Compare stored values and references against fixtures without running a model. |
+| Separate local Ollama evaluation | Uses two synthetic adverts, eight answerable questions and two questions with missing evidence. See [the evaluation command](#development). |
+
+The evaluator currently checks whether retrieved evidence belongs to the selected
+advert. A passage from the right advert can still miss the answer. Passage-level
+retrieval metrics are planned.
+
+### Test coverage and earlier live observations
+
+- Tests cover persistence, unchanged-text embedding reuse, selected
   evidence isolation and Streamlit shortlist/dismiss/application-form interactions.
   Position details and the table use the same current research-fit assessment;
   displaying it leaves the stored advert and application decisions unchanged.
@@ -408,10 +428,30 @@ app.py                       Streamlit interface and HTTPX requests
 scripts/evaluate_tracker.py  Opt-in real-model check on synthetic adverts
 ```
 
-## Future Work
+## Roadmap
 
-Title-and-link-only archiving, broader source coverage, better relevance evaluation
-and a public read-only demonstration. Autonomous agents are deferred.
+1. **Docker and Compose.** Build one Python image from the locked dependencies.
+   Run FastAPI and Streamlit as separate services. Keep private data, credentials
+   and models outside the image. Only the API needs writable tracker storage.
+2. **GitHub Actions CI.** On pushes and pull requests, run offline tests from the
+   checkout, build on Linux and start both services with disposable data. Verify
+   both health endpoints and a request from the UI container to the API. Keep
+   model inference and paid searches out of CI.
+3. **Retrieval evaluation.** Label supporting passages in multi-passage adverts.
+   Compare Qwen3 Embedding and Nomic on the same questions and chunks, using a
+   separate index for each model. Report Recall@3, mean reciprocal rank, latency
+   and examples of missed evidence. Evaluate abstention separately.
+4. **Read-only public demo.** Let visitors filter synthetic adverts and inspect
+   recorded questions, answers, passages and citations, including a case with
+   insufficient evidence. Label recordings clearly. Serve only demo data and
+   routes, with no private profile, application history, Firecrawl access or live
+   Ollama dependency.
+5. **Hosting and deployment.** Assess AWS capacity and costs for the demo,
+   verify a manual release and rollback, then automate delivery of a tested image
+   with approval. The private tracker stays local.
+
+Broader discovery, an archive of titles and links, and autonomous actions remain
+outside this release.
 
 ## License
 
