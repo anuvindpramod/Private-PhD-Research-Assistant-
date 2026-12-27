@@ -1,0 +1,63 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test-and-build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v7
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v10.4.0
+        with:
+          version: "0.14.0"
+
+      - name: Run offline tests
+        run: uv run --locked --python 3.12 python -m unittest discover -s tests -v
+
+      - name: Validate Compose
+        run: docker compose config --quiet
+
+      - name: Build the shared image
+        run: docker compose build api
+
+      - name: Start both services
+        run: docker compose up -d --no-build --pull never --wait --wait-timeout 120
+
+      - name: Check Streamlit
+        run: |
+          curl --fail --show-error --silent --max-time 5 \
+            --retry 10 --retry-delay 2 --retry-connrefused \
+            http://127.0.0.1:8504/_stcore/health
+
+      - name: Check UI to API communication
+        run: |
+          docker compose exec -T ui python - <<'PY'
+          import os
+          import httpx
+
+          url = os.environ["PRA_API_URL"]
+          response = httpx.get(f"{url}/dashboard", timeout=10)
+          response.raise_for_status()
+          assert isinstance(response.json(), list)
+          PY
+
+      - name: Show container logs on failure
+        if: failure()
+        run: docker compose logs --no-color
+
+      - name: Clean up the test environment
+        if: always()
+        run: docker compose down --volumes

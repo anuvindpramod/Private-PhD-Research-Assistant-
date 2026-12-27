@@ -22,7 +22,7 @@ RUN useradd --create-home --uid 10001 pra && \
 
 USER pra
 
-EXPOSE 8000 8504
+EXPOSE 8000 8501
 
 CMD ["uvicorn", "api:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "1"]
 
