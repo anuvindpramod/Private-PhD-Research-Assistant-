@@ -1,0 +1,31 @@
+services:
+  api:
+    build: .
+    image: pra:local
+
+    volumes:
+      - tracker_data:/app/data
+
+    healthcheck:
+      test: ["CMD", "python", "-c", "import httpx; httpx.get('http://127.0.0.1:8000/health', timeout=2).raise_for_status()"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  ui:
+    image: pra:local
+
+    command: ["streamlit", "run", "app.py", "--server.address=0.0.0.0", "--server.port=8501", "--browser.gatherUsageStats=false"]
+
+    environment:
+      PRA_API_URL: http://api:8000
+
+    ports:
+      - "127.0.0.1:8501:8501"
+
+    depends_on:
+      api:
+        condition: service_healthy
+
+volumes:
+  tracker_data:
